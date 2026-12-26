@@ -70,7 +70,7 @@ func (m *Module) handleShop(c *gin.Context) {
 	if err == nil && s.Status != Open {
 		err = ErrNotFound
 	}
-	m.answer(c, gin.H{"id": s.ID, "slug": s.Slug, "name": s.Name, "about": s.About, "phone": s.Phone, "image": s.Image, "province": s.Province, "cash": !s.NoCash, "online": m.Online(s),
+	m.answer(c, gin.H{"id": s.ID, "slug": s.Slug, "name": s.Name, "about": s.About, "phone": s.Phone, "image": s.Image, "cover": s.Cover, "province": s.Province, "cash": !s.NoCash, "online": m.Online(s),
 		"near_cents": s.NearCents, "far_cents": s.FarCents, "free_cents": s.FreeCents, "sells": s.Sells}, err)
 }
 

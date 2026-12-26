@@ -35,7 +35,7 @@ shop, err := sellers.Refresh(ctx, order.SellerID)                            // 
 | `Check` | `func(ctx, *Shop) error` | none; checks the bank account, an error of `Refuse` is shown |
 | `TopUp` | `func(ctx, Shop, cents int64) (url string, error)` | none = only the `Admin` adds money |
 | `OnChange` | `func(ctx, Shop) error` | none; shows or hides the products, see `shop.Sells` |
-| `Count` | `func(ctx, shops []Shop) error` | none; fills `Orders`, `Cancelled` and `Got` for the list of the `Admin` |
+| `Count` | `func(ctx, shops []Shop) error` | none; fills `Orders`, `Cancelled`, `Got` and `Verified` for the list of the `Admin` |
 | `Admin` | `gin.HandlerFunc` | none = no admin routes |
 | `UI` | `sellerapi.Frontend` | none; `sellerui.New(sellerui.Config{})` |
 | `Prefix` | `string` | `"/api/sellers"` |

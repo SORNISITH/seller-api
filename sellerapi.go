@@ -42,6 +42,7 @@ type Shop struct {
 	About     string `json:"about" db:"about,size=2000"`
 	Phone     string `json:"phone" db:"phone,size=30"`
 	Image     string `json:"image" db:"image,size=1000"`
+	Cover     string `json:"cover" db:"cover,size=1000"`      // wide picture on top of the page of the shop
 	Province  string `json:"province" db:"province,size=100"` // things are sent from here
 	Address   string `json:"address" db:"address,size=300"`
 	Account   string `json:"account" db:"account,size=600"`    // "ann_shop@aclb", or the text of a KHQR; "" = no online payment
@@ -58,6 +59,7 @@ type Shop struct {
 	Orders    int64  `json:"orders" db:"-"`                    // from Config.Count, only for you
 	Cancelled int64  `json:"cancelled" db:"-"`                 // orders that the shop cancelled
 	Got       int64  `json:"got" db:"-"`                       // cancelled orders that the buyer still got: no fee for you
+	Verified  bool   `json:"verified" db:"-"`                  // from Config.Count: you have seen the ID of the owner
 	Balance   int64  `json:"balance" db:"-"`                   // money of the shop at you, below zero = a debt
 	Sells     bool   `json:"sells" db:"-"`                     // open and enough balance
 }
@@ -90,7 +92,7 @@ type Config struct {
 	Check       func(ctx context.Context, shop *Shop) error                       // checks Account; an Error is shown to the seller
 	TopUp       func(ctx context.Context, shop Shop, cents int64) (string, error) // returns the page where the seller pays you; nil -> only by the Admin
 	OnChange    func(ctx context.Context, shop Shop) error                        // shows or hides the products of the shop, see shop.Sells
-	Count       func(ctx context.Context, shops []Shop) error                     // fills Orders, Cancelled and Got of the list for the Admin
+	Count       func(ctx context.Context, shops []Shop) error                     // fills Orders, Cancelled, Got and Verified of the list for the Admin
 	Admin       gin.HandlerFunc                                                   // perms.Require("sellers", "manage"); nil -> no admin routes
 	UI          Frontend                                                          // sellerui.New(sellerui.Config{}), or nil -> no pages
 	Logger      *slog.Logger                                                      // slog.Default() (default)
@@ -165,7 +167,7 @@ func (m *Module) check(ctx context.Context, s *Shop) error {
 		text *string
 		most int
 		need bool
-	}{{"name", &s.Name, 100, true}, {"phone", &s.Phone, 30, true}, {"about", &s.About, 2000, false}, {"image", &s.Image, 1000, false}, {"province", &s.Province, 100, true}, {"address", &s.Address, 300, false}, {"account", &s.Account, 600, false}, {"ABA account", &s.Payout, 30, false}, {"name of the account", &s.PayName, 25, s.Account != "" && !strings.HasPrefix(s.Account, "000201")}} {
+	}{{"name", &s.Name, 100, true}, {"phone", &s.Phone, 30, true}, {"about", &s.About, 2000, false}, {"image", &s.Image, 1000, false}, {"cover", &s.Cover, 1000, false}, {"province", &s.Province, 100, true}, {"address", &s.Address, 300, false}, {"account", &s.Account, 600, false}, {"ABA account", &s.Payout, 30, false}, {"name of the account", &s.PayName, 25, s.Account != "" && !strings.HasPrefix(s.Account, "000201")}} {
 		*f.text = strings.TrimSpace(strings.ReplaceAll(strings.ToValidUTF8(*f.text, ""), "\x00", ""))
 		if f.need && *f.text == "" {
 			return Refuse(f.name + " is required")
@@ -174,8 +176,10 @@ func (m *Module) check(ctx context.Context, s *Shop) error {
 			return Refuse(fmt.Sprintf("%s: %d characters at most", f.name, f.most))
 		}
 	}
-	if s.Image != "" && !strings.HasPrefix(s.Image, "/") && !strings.HasPrefix(s.Image, "https://") {
-		return Refuse("an image must start with https:// or /")
+	for _, image := range []string{s.Image, s.Cover} {
+		if image != "" && !strings.HasPrefix(image, "/") && !strings.HasPrefix(image, "https://") {
+			return Refuse("an image must start with https:// or /")
+		}
 	}
 	if strings.Trim(s.Payout, "0123456789") != "" {
 		return Refuse("ABA account: only digits")
@@ -202,8 +206,8 @@ func (m *Module) Save(ctx context.Context, in Shop) (Shop, error) {
 	if err := m.check(ctx, &in); err != nil {
 		return in, err
 	}
-	n, err := m.shops.Exec(ctx, "UPDATE {t} SET name = ?, about = ?, phone = ?, image = ?, province = ?, address = ?, account = ?, pay_name = ?, payout = ?, no_cash = ?, near_cents = ?, far_cents = ?, free_cents = ? WHERE id = ?",
-		in.Name, in.About, in.Phone, in.Image, in.Province, in.Address, in.Account, in.PayName, in.Payout, in.NoCash, in.NearCents, in.FarCents, in.FreeCents, in.ID)
+	n, err := m.shops.Exec(ctx, "UPDATE {t} SET name = ?, about = ?, phone = ?, image = ?, cover = ?, province = ?, address = ?, account = ?, pay_name = ?, payout = ?, no_cash = ?, near_cents = ?, far_cents = ?, free_cents = ? WHERE id = ?",
+		in.Name, in.About, in.Phone, in.Image, in.Cover, in.Province, in.Address, in.Account, in.PayName, in.Payout, in.NoCash, in.NearCents, in.FarCents, in.FreeCents, in.ID)
 	if err != nil {
 		return in, err
 	}
