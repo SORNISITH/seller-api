@@ -1,0 +1,183 @@
+package sellerapi
+
+import (
+	"crypto/rand"
+	"errors"
+	"net/http"
+	"strconv"
+	"strings"
+	"time"
+
+	authapi "github.com/SORNISITH/auth-api"
+	"github.com/gin-gonic/gin"
+)
+
+// mount [Private]: adds the routes and pages.
+func (m *Module) mount() error {
+	c := m.config
+	r := c.Router.Group(c.Prefix)
+	r.GET("/shops/:id", m.handleShop)
+	me := r.Group("/me", c.Auth.RequireAuth())
+	me.GET("", m.handleMe)
+	me.PUT("", m.handleSave)
+	me.GET("/money", m.handleMoney)
+	me.POST("/topup", m.handleTopUp)
+	if c.Admin != nil {
+		admin := r.Group("/admin", c.Auth.RequireAuth(), c.Admin)
+		admin.GET("", m.handleAll)
+		admin.PUT("/:id", m.handleSet)
+		admin.GET("/:id/money", m.handleMoney)
+		admin.POST("/:id/money", m.handleAdd)
+	}
+	if c.UI == nil {
+		return nil
+	}
+	login := "/login"
+	if auth, ok := c.Auth.(*authapi.Module); ok {
+		login = auth.Routes.LoginPage
+	}
+	return c.UI.Mount(c.Router, r.BasePath(), login, c.Currency, c.Fee, c.Credit, c.TopUp != nil, c.Payout, c.Admin != nil)
+}
+
+// answer [Private]: writes the value, or the error.
+func (m *Module) answer(c *gin.Context, value any, err error) {
+	var refused *Error
+	switch {
+	case errors.As(err, &refused):
+		c.JSON(refused.Status, gin.H{"error": refused.Message})
+	case err != nil:
+		m.config.Logger.Error("seller-api: "+c.Request.Method+" "+c.FullPath(), "error", err)
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "something went wrong, try again"})
+	default:
+		c.Header("Cache-Control", "no-store")
+		c.JSON(http.StatusOK, value)
+	}
+}
+
+// read [Private]: reads a small JSON body, or answers 400.
+func read(c *gin.Context, into any) bool {
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 1<<16)
+	if err := c.ShouldBindJSON(into); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid JSON body"})
+		return false
+	}
+	return true
+}
+
+// handleShop [Route]: GET /api/sellers/shops/:id, what buyers can see
+func (m *Module) handleShop(c *gin.Context) {
+	s, err := m.Shop(c.Request.Context(), c.Param("id"))
+	if err == nil && s.Status != Open {
+		err = ErrNotFound
+	}
+	m.answer(c, gin.H{"id": s.ID, "slug": s.Slug, "name": s.Name, "about": s.About, "phone": s.Phone, "image": s.Image, "province": s.Province, "cash": !s.NoCash, "online": m.Online(s),
+		"near_cents": s.NearCents, "far_cents": s.FarCents, "free_cents": s.FreeCents, "sells": s.Sells}, err)
+}
+
+// handleMe [Route]: GET /api/sellers/me, 404 without a shop
+func (m *Module) handleMe(c *gin.Context) {
+	user, _ := m.config.Auth.CurrentUser(c)
+	s, err := m.Shop(c.Request.Context(), user.ID)
+	s.Fee = m.fee(s)
+	m.answer(c, s, err)
+}
+
+// handleSave [Route]: PUT /api/sellers/me
+func (m *Module) handleSave(c *gin.Context) {
+	var in Shop
+	if user, _ := m.config.Auth.CurrentUser(c); read(c, &in) {
+		in.ID = user.ID
+		s, err := m.Save(c.Request.Context(), in)
+		s.Fee = m.fee(s)
+		m.answer(c, s, err)
+	}
+}
+
+// handleMoney [Route]: GET /api/sellers/me/money?page=1 /api/sellers/admin/:id/money
+func (m *Module) handleMoney(c *gin.Context) {
+	id, page := c.Param("id"), 0
+	if id == "" {
+		user, _ := m.config.Auth.CurrentUser(c)
+		id = user.ID
+	}
+	page, _ = strconv.Atoi(c.Query("page"))
+	list, err := m.Money(c.Request.Context(), id, page)
+	m.answer(c, list, err)
+}
+
+// handleTopUp [Route]: POST /api/sellers/me/topup
+func (m *Module) handleTopUp(c *gin.Context) {
+	var in struct{ Cents int64 }
+	if !read(c, &in) {
+		return
+	}
+	user, _ := m.config.Auth.CurrentUser(c)
+	s, err := m.Shop(c.Request.Context(), user.ID)
+	page := ""
+	switch {
+	case err != nil:
+	case m.config.TopUp == nil:
+		err = Refuse("ask us how to pay")
+	case in.Cents < 1 || in.Cents > 1_000_000_000:
+		err = Refuse("wrong amount")
+	default:
+		page, err = m.config.TopUp(c.Request.Context(), s, in.Cents)
+	}
+	m.answer(c, gin.H{"url": page}, err)
+}
+
+// handleAll [Route]: GET /api/sellers/admin?status=waiting&q=ann&page=1
+func (m *Module) handleAll(c *gin.Context) {
+	ctx, page := c.Request.Context(), 0
+	page, _ = strconv.Atoi(c.Query("page"))
+	like := "%" + strings.NewReplacer("!", "!!", "%", "!%", "_", "!_").Replace(strings.ToLower(c.Query("q"))) + "%"
+	shops, err := m.Shops(ctx, "WHERE (? = '' OR status = ?) AND (LOWER(name) LIKE ? ESCAPE '!' OR phone LIKE ? ESCAPE '!') ORDER BY created_at DESC, id LIMIT 50 OFFSET ?", c.Query("status"), c.Query("status"), like, like, (min(max(page, 1), 1_000_000)-1)*50)
+	if err != nil {
+		m.answer(c, nil, err)
+		return
+	}
+	if m.config.Count != nil && len(shops) > 0 {
+		if err := m.config.Count(ctx, shops); err != nil {
+			m.answer(c, nil, err)
+			return
+		}
+	}
+	now := time.Now()
+	income, err := m.Income(ctx, time.Date(now.Year(), now.Month(), 1, 0, 0, 0, 0, now.Location()))
+	m.answer(c, gin.H{"shops": shops, "income": income}, err)
+}
+
+// handleSet [Route]: PUT /api/sellers/admin/:id
+func (m *Module) handleSet(c *gin.Context) {
+	in := struct {
+		Status, Reason string
+		Fee            int64
+	}{Fee: -1}
+	if read(c, &in) {
+		s, err := m.Set(c.Request.Context(), c.Param("id"), in.Status, strings.TrimSpace(in.Reason), in.Fee)
+		m.answer(c, s, err)
+	}
+}
+
+// handleAdd [Route]: POST /api/sellers/admin/:id/money, cash or a bank payment that you got
+func (m *Module) handleAdd(c *gin.Context) {
+	var in struct {
+		Cents int64
+		Note  string
+	}
+	if !read(c, &in) {
+		return
+	}
+	ctx := c.Request.Context()
+	s, err := m.Shop(ctx, c.Param("id"))
+	if err == nil && (in.Cents == 0 || in.Cents > 1_000_000_000 || in.Cents < -1_000_000_000 || len([]rune(in.Note)) > 500) {
+		err = Refuse("wrong amount or note")
+	}
+	if err == nil {
+		err = m.Add(ctx, nil, Entry{ID: "change:" + rand.Text(), ShopID: s.ID, Kind: "change", Cents: in.Cents, Note: in.Note})
+	}
+	if err == nil {
+		s, err = m.Refresh(ctx, s.ID)
+	}
+	m.answer(c, s, err)
+}

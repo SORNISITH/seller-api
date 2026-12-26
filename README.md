@@ -1,0 +1,113 @@
+# seller-api: Shops of sellers with a balance and your fee
+
+Many shops sell on your site, and buyers pay to the shop, not to you. Each shop has a balance at you: every order takes your fee from it, and its products are hidden while it is empty. You open, block and look at the shops.
+
+## Configuration
+
+```go
+sellers := sellerapi.New(sellerapi.Config{
+	Router: r, Auth: auth, DB: db.DB, Dialect: string(db.Dialect),
+	Fee: 300, Credit: 500, // 3 %, a shop sells until its balance is -5.00
+	Admin:    perms.Require("sellers", "manage"),
+	OnChange: func(ctx context.Context, s sellerapi.Shop) error { return showProducts(ctx, s.ID, s.Sells) },
+	UI:       sellerui.New(sellerui.Config{Provinces: sellerui.Cambodia}),
+})
+err := sellers.Init()
+
+err = sellers.Charge(ctx, tx, order.SellerID, order.ID, order.SubtotalCents) // the order is accepted or paid
+err = sellers.Back(ctx, tx, order.SellerID, order.ID)                        // the order is cancelled or returned
+shop, err := sellers.Refresh(ctx, order.SellerID)                            // after the transaction, calls OnChange
+```
+
+### Config
+
+| Field | Type | Default |
+| --- | --- | --- |
+| `DB` | `*sql.DB` | required |
+| `Router` | `gin.IRouter` | none = no routes |
+| `Auth` | `authapi.Authenticator` | required with `Router` |
+| `Dialect` | `string` | `"sqlite"`, `"postgres"`, `"mysql"` |
+| `Fee` | `int64` | `0`; `300` = 3 % of the goods |
+| `Credit` | `int64` | `0`; `500`: sells until the balance is -5.00 |
+| `Currency` | `string` | `"USD"`, in cents; `"KHR"` in riel |
+| `Payout` | `bool` | `false`; `true` = a shop can give an ABA account, and the bank splits each payment |
+| `Open` | `bool` | `false` = the `Admin` opens a new shop |
+| `Check` | `func(ctx, *Shop) error` | none; checks the bank account, an error of `Refuse` is shown |
+| `TopUp` | `func(ctx, Shop, cents int64) (url string, error)` | none = only the `Admin` adds money |
+| `OnChange` | `func(ctx, Shop) error` | none; shows or hides the products, see `shop.Sells` |
+| `Count` | `func(ctx, shops []Shop) error` | none; fills `Orders`, `Cancelled` and `Got` for the list of the `Admin` |
+| `Admin` | `gin.HandlerFunc` | none = no admin routes |
+| `UI` | `sellerapi.Frontend` | none; `sellerui.New(sellerui.Config{})` |
+| `Prefix` | `string` | `"/api/sellers"` |
+| `TablePrefix` | `string` | `"nz_seller_"` |
+| `Logger` | `*slog.Logger` | `slog.Default()` |
+
+## Custom
+
+Add money with KHQR to your own account, with `khqr-api`:
+
+```go
+sellerapi.Config{TopUp: func(ctx context.Context, s sellerapi.Shop, cents int64) (string, error) {
+	return khqr.Pay(ctx, khqrapi.Order{Ref: "topup:" + s.ID + ":" + rand.Text(), Title: "Balance of " + s.Name, Amount: cents, Back: "/sell"})
+}}
+
+// khqrapi.Config{OnPaid}
+err = sellers.Add(ctx, nil, sellerapi.Entry{ID: "topup:" + p.ID, ShopID: shopID, Kind: "topup", Cents: p.Amount})
+```
+
+Check the account of the seller:
+
+```go
+sellerapi.Config{Check: func(_ context.Context, s *sellerapi.Shop) error {
+	if s.Account != "" && khqrapi.Check(s.Account, s.PayName, "") != nil {
+		return sellerapi.Refuse("this Bakong account is not right")
+	}
+	return nil
+}}
+```
+
+The bank splits the payment, with PayWay of `pay-api`:
+
+```go
+kept := min(o.TotalCents, sellers.FeeOf(shop, o.SubtotalCents)) // your part, the shop gets the rest
+url, err := payway.Checkout(ctx, payapi.Checkout{Product: payapi.Product{Price: "100.00 USD"}, Shares: []payapi.Share{{Account: shop.Payout, Price: "97.00 USD"}}})
+
+// after the payment: Charge takes the fee, this line gives it back because you have it already
+err = sellers.Add(ctx, nil, sellerapi.Entry{ID: "split:" + o.ID, ShopID: shop.ID, Kind: "split", Cents: kept})
+```
+
+## API
+
+- `sellerapi.New(config Config) *Module`, `(m *Module) Init() error`
+- `Save(ctx, Shop) (Shop, error)`, `Shop(ctx, idOrSlug) (Shop, error)`, `Shops(ctx, where, args...) ([]Shop, error)`, `Delete(ctx, id) error`
+- `Set(ctx, id, status, reason, fee) (Shop, error)`: `Waiting`, `Open`, `Blocked`; fee `-1` = the normal one
+- `Charge(ctx, tx, shopID, orderID, goodsCents) error`, `Back(ctx, tx, shopID, orderID) error`: once for each order
+- `ChargeLater(ctx, tx, shopID, orderID, goodsCents, after) error`: for an order that can be fake, products stay until `after` or `Charge`; `EndHolds(ctx) error` in a job every few minutes
+- `Add(ctx, tx, Entry) error`: other money, the same `ID` is saved once; `Money(ctx, shopID, page) ([]Entry, error)`
+- `FeeOf(shop, goodsCents) int64`, `Online(shop) bool`
+- `Refresh(ctx, id) (Shop, error)`, `Income(ctx, since) (cents int64, error)`
+- `sellerapi.Refuse(message) error`, `sellerapi.ErrNotFound`
+
+## Endpoints
+
+| Method | Path | Returns |
+| --- | --- | --- |
+| `GET` | `/api/sellers/shops/:id` | open shop by ID or slug: name, phone, payments, delivery prices |
+| `GET` `PUT` | `/api/sellers/me` | own shop; `404` without one |
+| `GET` | `/api/sellers/me/money?page=1` | own money lines |
+| `POST` | `/api/sellers/me/topup` `{"cents": 1000}` | `{"url": "payment page"}` |
+
+For the `Admin`:
+
+| Method | Path | Returns |
+| --- | --- | --- |
+| `GET` | `/api/sellers/admin?status=waiting&q=&page=1` | `{"shops": [], "income": 0}`, income of this month |
+| `PUT` | `/api/sellers/admin/:id` `{"status": "open", "reason": "", "fee": -1}` | shop |
+| `GET` `POST` | `/api/sellers/admin/:id/money` `{"cents": 1000, "note": "cash"}` | money lines / shop |
+
+## Limits
+
+- The module never touches the money of buyers.
+- `Back` does not take a `split` line back: the shop pays the whole price back to the buyer, so your part belongs to the shop.
+- A shop that hides an order from you pays no fee: ask the buyers and show it with `Count`.
+- `Delete` keeps the money lines.
