@@ -311,13 +311,7 @@ func (m *Module) Shops(ctx context.Context, where string, args ...any) ([]Shop, 
 
 // sql [Private]: sets the table prefix and the placeholders of the database.
 func (m *Module) sql(query string) string {
-	query = strings.ReplaceAll(query, "{p}", m.config.TablePrefix)
-	if m.config.Dialect == "postgres" {
-		for n := 1; strings.Contains(query, "?"); n++ {
-			query = strings.Replace(query, "?", fmt.Sprintf("$%d", n), 1)
-		}
-	}
-	return query
+	return dbtable.SQL(m.config.Dialect, strings.ReplaceAll(query, "{p}", m.config.TablePrefix))
 }
 
 // fee [Private]: the fee of a shop, 300 = 3 %.
