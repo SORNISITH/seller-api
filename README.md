@@ -1,5 +1,7 @@
 # seller-api: Shops of sellers with a balance and your fee
 
+**[Example](https://sornisith.github.io/example/seller-api)**
+
 Many shops sell on your site, and buyers pay to the shop, not to you. Each shop has a balance at you: every order takes your fee from it, and its products are hidden while it is empty. You open, block and look at the shops.
 
 ## Configuration
