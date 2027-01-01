@@ -128,6 +128,10 @@ func TestFee(t *testing.T) {
 		do("ann", "GET", "/shops/ann-co", "", 404, nil)
 		do("ann", "PUT", "/admin/ann", `{"status":"open"}`, 403, nil)
 		do("boss", "PUT", "/admin/ann", `{"status":"rich"}`, 400, nil)
+		m.config.OnOpen = func(_ context.Context, s Shop) error { return Refuse(s.ID + " sent no document") }
+		do("boss", "PUT", "/admin/ann", `{"status":"open"}`, 400, nil)
+		do("boss", "PUT", "/admin/ann", `{"status":"waiting"}`, 200, nil)
+		m.config.OnOpen = nil
 		do("boss", "PUT", "/admin/ann", `{"status":"open"}`, 200, nil)
 		do("ann", "PUT", "/me", strings.Replace(shop, "Kampot", "Kep", 1), 200, &ann)
 		if ann.Status != Open || ann.Province != "Kep" || ann.Slug != "ann-co" {

@@ -35,9 +35,10 @@ shop, err := sellers.Refresh(ctx, order.SellerID)                            // 
 | `Payout` | `bool` | `false`; `true` = a shop can give an ABA account, and the bank splits each payment |
 | `Open` | `bool` | `false` = the `Admin` opens a new shop |
 | `Check` | `func(ctx, *Shop) error` | none; checks the bank account, an error of `Refuse` is shown |
+| `OnOpen` | `func(ctx, Shop) error` | none; before the `Admin` opens a shop, an error of `Refuse` stops it |
 | `TopUp` | `func(ctx, Shop, cents int64) (url string, error)` | none = only the `Admin` adds money |
 | `OnChange` | `func(ctx, Shop) error` | none; shows or hides the products, see `shop.Sells` |
-| `Count` | `func(ctx, shops []Shop) error` | none; fills `Orders`, `Cancelled`, `Got` and `Verified` for the list of the `Admin` |
+| `Count` | `func(ctx, shops []Shop) error` | none; fills `Orders`, `Cancelled`, `Got`, `Verified` and `Own` for the list of the `Admin` |
 | `Admin` | `gin.HandlerFunc` | none = no admin routes |
 | `UI` | `sellerapi.Frontend` | none; `sellerui.New(sellerui.Config{})` |
 | `Prefix` | `string` | `"/api/sellers"` |

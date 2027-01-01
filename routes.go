@@ -153,10 +153,18 @@ func (m *Module) handleSet(c *gin.Context) {
 		Status, Reason string
 		Fee            int64
 	}{Fee: -1}
-	if read(c, &in) {
-		s, err := m.Set(c.Request.Context(), c.Param("id"), in.Status, strings.TrimSpace(in.Reason), in.Fee)
-		m.answer(c, s, err)
+	if !read(c, &in) {
+		return
 	}
+	ctx := c.Request.Context()
+	s, err := m.Shop(ctx, c.Param("id"))
+	if err == nil && in.Status == Open && s.Status != Open && m.config.OnOpen != nil {
+		err = m.config.OnOpen(ctx, s)
+	}
+	if err == nil {
+		s, err = m.Set(ctx, s.ID, in.Status, strings.TrimSpace(in.Reason), in.Fee)
+	}
+	m.answer(c, s, err)
 }
 
 // handleAdd [Route]: POST /api/sellers/admin/:id/money, cash or a bank payment that you got

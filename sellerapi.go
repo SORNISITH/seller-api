@@ -60,6 +60,7 @@ type Shop struct {
 	Cancelled int64  `json:"cancelled" db:"-"`                 // orders that the shop cancelled
 	Got       int64  `json:"got" db:"-"`                       // cancelled orders that the buyer still got: no fee for you
 	Verified  bool   `json:"verified" db:"-"`                  // from Config.Count: you have seen the ID of the owner
+	Own       bool   `json:"own" db:"-"`                       // from Config.Count: one of your own shops
 	Balance   int64  `json:"balance" db:"-"`                   // money of the shop at you, below zero = a debt
 	Sells     bool   `json:"sells" db:"-"`                     // open and enough balance
 }
@@ -90,9 +91,10 @@ type Config struct {
 	Payout      bool                                                              // true -> shops give an ABA account, a bank like PayWay splits each payment
 	Open        bool                                                              // true -> a new shop is open at once; false (default): the Admin opens it
 	Check       func(ctx context.Context, shop *Shop) error                       // checks Account; an Error is shown to the seller
+	OnOpen      func(ctx context.Context, shop Shop) error                        // before the Admin opens a shop: an Error stops it
 	TopUp       func(ctx context.Context, shop Shop, cents int64) (string, error) // returns the page where the seller pays you; nil -> only by the Admin
 	OnChange    func(ctx context.Context, shop Shop) error                        // shows or hides the products of the shop, see shop.Sells
-	Count       func(ctx context.Context, shops []Shop) error                     // fills Orders, Cancelled, Got and Verified of the list for the Admin
+	Count       func(ctx context.Context, shops []Shop) error                     // fills Orders, Cancelled, Got, Verified and Own of the list for the Admin
 	Admin       gin.HandlerFunc                                                   // perms.Require("sellers", "manage"); nil -> no admin routes
 	UI          Frontend                                                          // sellerui.New(sellerui.Config{}), or nil -> no pages
 	Logger      *slog.Logger                                                      // slog.Default() (default)
