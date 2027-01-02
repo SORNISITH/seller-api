@@ -182,7 +182,7 @@ func (m *Module) check(ctx context.Context, s *Shop) error {
 		}
 	}
 	for _, image := range []string{s.Image, s.Cover} {
-		if image != "" && !strings.HasPrefix(image, "/") && !strings.HasPrefix(image, "https://") {
+		if !isImage(image) {
 			return Refuse("an image must start with https:// or /")
 		}
 	}
@@ -238,6 +238,30 @@ func (m *Module) Save(ctx context.Context, in Shop) (Shop, error) {
 		}
 	}
 	return m.Refresh(ctx, in.ID)
+}
+
+// isImage [Private]: tells if this can be the address of a picture, or none.
+func isImage(s string) bool {
+	return s == "" || strings.HasPrefix(s, "/") || strings.HasPrefix(s, "https://")
+}
+
+// Pictures [Public]: changes the logo and the cover of a shop, nil = as before.
+func (m *Module) Pictures(ctx context.Context, id string, image, cover *string) (Shop, error) {
+	s, err := m.Shop(ctx, id)
+	if err != nil {
+		return s, err
+	}
+	for from, to := range map[*string]*string{image: &s.Image, cover: &s.Cover} {
+		if from == nil {
+			continue
+		}
+		if !isImage(*from) || len(*from) > 1000 || strings.ContainsAny(*from, "\x00\"()\\") {
+			return s, Refuse("an image must start with https:// or /")
+		}
+		*to = *from
+	}
+	_, err = m.shops.Exec(ctx, "UPDATE {t} SET image = ?, cover = ? WHERE id = ?", s.Image, s.Cover, id)
+	return s, err
 }
 
 // Start [Public]: makes a Draft for a user who wants to add products first, or returns the shop that is there.

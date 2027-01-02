@@ -246,6 +246,12 @@ func TestFee(t *testing.T) {
 		if do("dan", "PUT", "/me", strings.Replace(shop, "Ann & Co", "Dan Phones", 1), 200, &dan); dan.Status != Waiting || dan.Slug != "dan-phones" {
 			t.Errorf("%+v", dan)
 		}
+		do("nobody", "PUT", "/me/pictures", `{"image":"/a.png"}`, 404, nil)
+		do("dan", "PUT", "/me/pictures", `{"image":"javascript:x"}`, 400, nil)
+		do("dan", "PUT", "/me/pictures", `{"cover":"/c.png"}`, 200, nil)
+		if do("dan", "PUT", "/me/pictures", `{"image":"/a.png"}`, 200, &dan); dan.Image != "/a.png" || dan.Cover != "/c.png" || dan.Name == "" {
+			t.Errorf("pictures: %+v", dan)
+		}
 		if do("dan", "POST", "/me/start", `{}`, 200, &dan); dan.Status != Waiting {
 			t.Error("start changed a shop")
 		}

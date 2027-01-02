@@ -99,6 +99,7 @@ err = sellers.Add(ctx, nil, sellerapi.Entry{ID: "split:" + o.ID, ShopID: shop.ID
 | `GET` | `/api/sellers/shops/:id` | open shop by ID or slug: name, phone, payments, delivery prices |
 | `GET` `PUT` | `/api/sellers/me` | own shop; `404` without one |
 | `POST` | `/api/sellers/me/start` `{"name": "Ann"}` | with `Drafts`: a new shop with `"status": "draft"`; `PUT` with all details makes it `"waiting"` |
+| `PUT` | `/api/sellers/me/pictures` `{"image": "/a.png"}` or `{"cover": "/c.png"}` | own shop; changes only the picture |
 | `GET` | `/api/sellers/me/money?page=1` | own money lines |
 | `POST` | `/api/sellers/me/topup` `{"cents": 1000}` | `{"url": "payment page"}` |
 

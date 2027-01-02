@@ -20,6 +20,7 @@ func (m *Module) mount() error {
 	me := r.Group("/me", c.Auth.RequireAuth())
 	me.GET("", m.handleMe)
 	me.PUT("", m.handleSave)
+	me.PUT("/pictures", m.handlePictures)
 	me.GET("/money", m.handleMoney)
 	if c.Drafts {
 		me.POST("/start", m.handleStart)
@@ -91,6 +92,16 @@ func (m *Module) handleSave(c *gin.Context) {
 	if user, _ := m.config.Auth.CurrentUser(c); read(c, &in) {
 		in.ID = user.ID
 		s, err := m.Save(c.Request.Context(), in)
+		s.Fee = m.fee(s)
+		m.answer(c, s, err)
+	}
+}
+
+// handlePictures [Route]: PUT /api/sellers/me/pictures {"image": "/api/files/1"} or {"cover": "/api/files/2"}, the rest stays
+func (m *Module) handlePictures(c *gin.Context) {
+	var in struct{ Image, Cover *string }
+	if user, _ := m.config.Auth.CurrentUser(c); read(c, &in) {
+		s, err := m.Pictures(c.Request.Context(), user.ID, in.Image, in.Cover)
 		s.Fee = m.fee(s)
 		m.answer(c, s, err)
 	}
