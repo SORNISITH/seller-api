@@ -85,6 +85,7 @@ err = sellers.Add(ctx, nil, sellerapi.Entry{ID: "split:" + o.ID, ShopID: shop.ID
 
 - `sellerapi.New(config Config) *Module`, `(m *Module) Init() error`
 - `Save(ctx, Shop) (Shop, error)`, `Shop(ctx, idOrSlug) (Shop, error)`, `Shops(ctx, where, args...) ([]Shop, error)`, `Delete(ctx, id) error`
+- `Accounts(ctx, shopID) ([]Account, error)`, `UseAccount(ctx, shopID, Account{ID: id}) (Shop, error)`, `DeleteAccount(ctx, shopID, id) error`: every KHQR of a seller stays saved, each shop can go back to one
 - `Of(ctx, userID) ([]Shop, error)`: all shops of a person; `AddShop(ctx, userID, name) (Shop, error)`: one more, it starts with the KHQR of the first
 - `sellerapi.OwnerOf(shopID) string`: user ID of the seller; `Current(c) string`: the shop that the signed-in user works on
 - `Set(ctx, id, status, reason, fee) (Shop, error)`: `Waiting`, `Open`, `Blocked`; fee `-1` = the normal one
@@ -99,13 +100,16 @@ err = sellers.Add(ctx, nil, sellerapi.Entry{ID: "split:" + o.ID, ShopID: shop.ID
 
 | Method | Path | Returns |
 | --- | --- | --- |
-| `GET` | `/api/sellers/shops/:id` | open shop by ID or slug: name, phone, payments, delivery prices |
+| `GET` | `/api/sellers/shops/:id` | open shop by ID or slug: name, phone, address, `map_url`, payments, delivery prices |
 | `GET` `PUT` | `/api/sellers/me` | own shop; `404` without one |
 | `POST` | `/api/sellers/me/start` `{"name": "Ann"}` | with `Drafts`: a new shop with `"status": "draft"`; `PUT` with all details makes it `"waiting"` |
 | `GET` | `/api/sellers/me/shops` | `{"shops": [], "now": "USER~2", "most": 5}` |
 | `POST` | `/api/sellers/me/shops` `{"name": "Ann Books"}` | with `Drafts`: one more shop |
 | `PUT` | `/api/sellers/me/shop` `{"id": "USER~2"}` | the shop for the next requests, in a cookie |
 | `PUT` | `/api/sellers/me/pictures` `{"image": "/a.png"}` or `{"cover": "/c.png"}` | own shop; changes only the picture |
+| `GET` | `/api/sellers/me/accounts` | `[{"id": "", "account": "ann_shop@aclb", "pay_name": "", "now": true, "used": true}]`, saved KHQR |
+| `PUT` | `/api/sellers/me/account` `{"id": ""}` or `{"account": "", "pay_name": ""}` | own shop with this KHQR; changes nothing else |
+| `DELETE` | `/api/sellers/me/accounts/:id` | `400` while a shop uses it |
 | `GET` | `/api/sellers/me/money?page=1` | own money lines |
 | `POST` | `/api/sellers/me/topup` `{"cents": 1000}` | `{"url": "payment page"}` |
 

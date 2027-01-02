@@ -283,8 +283,10 @@ func TestManyShops(t *testing.T) {
 			_ = json.Unmarshal(w.Body.Bytes(), &s)
 			return s, w.Body.String()
 		}
-		const first = `{"name":"Ann","phone":"012","province":"Kampot","account":"ann@aclb","pay_name":"ANN"}`
-		do("ann", "PUT", "", "", first, 200)
+		const first = `{"name":"Ann","phone":"012","province":"Kampot","map_link":"https://maps.app.goo.gl/x","account":"ann@aclb","pay_name":"ANN"}`
+		if s, _ := do("ann", "PUT", "", "", first, 200); s.MapURL != "https://maps.app.goo.gl/x" {
+			t.Errorf("map: %+v", s)
+		}
 		two, _ := do("ann", "POST", "/shops", "", `{"name":"Ann Books"}`, 200)
 		if two.ID != "ann~2" || two.User != "ann" || two.Status != Draft || two.Account != "ann@aclb" || two.PayName != "ANN" {
 			t.Fatalf("second shop: %+v", two)
@@ -296,6 +298,51 @@ func TestManyShops(t *testing.T) {
 		}
 		if s, _ := do("ann", "GET", "?shop=ann", two.ID, "", 200); s.Account != "ann@aclb" {
 			t.Errorf("first: %+v", s)
+		}
+		// Every KHQR stays in a list for all shops of the person, a shop can go back to it.
+		accounts := func(user, shop string) (list []Account) {
+			t.Helper()
+			_, body := do(user, "GET", "/accounts", shop, "", 200)
+			if err := json.Unmarshal([]byte(body), &list); err != nil {
+				t.Fatal(err)
+			}
+			return list
+		}
+		if s, _ := do("ann", "PUT", "/account", two.ID, `{"account":"new@aclb","pay_name":"ANN"}`, 200); s.Account != "new@aclb" || s.Name != "Ann Books" {
+			t.Errorf("new KHQR: %+v", s)
+		}
+		saved := accounts("ann", two.ID)
+		if len(saved) != 3 {
+			t.Fatalf("saved: %+v", saved)
+		}
+		for _, a := range saved {
+			if a.Now != (a.Account == "new@aclb") || a.Used != (a.Account != "books@aclb") {
+				t.Errorf("saved: %+v", a)
+			}
+			switch a.Account {
+			case "ann@aclb":
+				do("ann", "DELETE", "/accounts/"+a.ID, "", "", 400)
+				do("bob", "PUT", "/account", "", `{"id":"`+a.ID+`"}`, 404)
+			case "books@aclb":
+				if s, _ := do("ann", "PUT", "/account", two.ID, `{"id":"`+a.ID+`"}`, 200); s.Account != "books@aclb" {
+					t.Errorf("back: %+v", s)
+				}
+			}
+		}
+		for _, a := range saved {
+			if a.Account == "new@aclb" {
+				do("bob", "DELETE", "/accounts/"+a.ID, "", "", 200) // not of bob: nothing happens
+				if len(accounts("ann", "")) != 3 {
+					t.Error("bob deleted the KHQR of ann")
+				}
+				do("ann", "DELETE", "/accounts/"+a.ID, "", "", 200)
+			}
+		}
+		if left := accounts("ann", ""); len(left) != 2 {
+			t.Errorf("left: %+v", left)
+		}
+		if len(accounts("bob", "")) != 0 {
+			t.Error("bob sees a KHQR")
 		}
 		// Nobody works on the shop of somebody else, or on one that is not there.
 		do("bob", "GET", "", two.ID, "", 404)
@@ -319,4 +366,18 @@ func TestManyShops(t *testing.T) {
 		}
 		do("ann", "POST", "/shops", "", `{"name":"3"}`, 400)
 	})
+}
+
+func TestMap(t *testing.T) {
+	for link, ok := range map[string]bool{"": true, "https://maps.app.goo.gl/AbC": true, "https://www.google.com/maps/place/x": true, "https://google.com/search?q=x": false, "http://maps.app.goo.gl/x": false, "https://evil.example/maps": false, "javascript:alert(1)": false, "https://maps.google.com@evil.example/": false} {
+		if isMap(link) != ok {
+			t.Error(link)
+		}
+	}
+	if got := mapURL(Shop{Address: "House 1 & 2", Province: "Kampot"}); got != "https://www.google.com/maps/search/?api=1&query=House+1+%26+2%2C+Kampot" {
+		t.Error(got)
+	}
+	if mapURL(Shop{Address: "-", Province: "Kampot"}) != "" {
+		t.Error("a map without an address")
+	}
 }

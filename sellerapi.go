@@ -45,9 +45,10 @@ type Shop struct {
 	About     string `json:"about" db:"about,size=2000"`
 	Phone     string `json:"phone" db:"phone,size=30"`
 	Image     string `json:"image" db:"image,size=1000"`
-	Cover     string `json:"cover" db:"cover,size=1000"`      // wide picture on top of the page of the shop
-	Province  string `json:"province" db:"province,size=100"` // things are sent from here
-	Address   string `json:"address" db:"address,size=300"`
+	Cover     string `json:"cover" db:"cover,size=1000"`       // wide picture on top of the page of the shop
+	Province  string `json:"province" db:"province,size=100"`  // things are sent from here
+	Address   string `json:"address" db:"address,size=300"`    // everybody sees it
+	MapLink   string `json:"map_link" db:"map_link,size=500"`  // "https://maps.app.goo.gl/...", "" = Google Maps looks for the address
 	Account   string `json:"account" db:"account,size=600"`    // "ann_shop@aclb", or the text of a KHQR; "" = no online payment
 	PayName   string `json:"pay_name" db:"pay_name,size=25"`   // "Ann Shop", name of the bank account
 	Payout    string `json:"payout" db:"payout,size=30"`       // "000133879", ABA account: the bank splits a payment, see Config.Payout
@@ -59,6 +60,7 @@ type Shop struct {
 	Fee       int64  `json:"fee" db:"fee"`                     // own fee of this shop, 250 = 2.5 %; -1 = Config.Fee
 	Reason    string `json:"reason" db:"reason,size=500"`      // why it is blocked, the seller reads it
 	CreatedAt int64  `json:"created_at" db:"created_at,index"` // milliseconds
+	MapURL    string `json:"map_url" db:"-"`                   // link to Google Maps, "" without an address
 	Orders    int64  `json:"orders" db:"-"`                    // from Config.Count, only for you
 	Cancelled int64  `json:"cancelled" db:"-"`                 // orders that the shop cancelled
 	Got       int64  `json:"got" db:"-"`                       // cancelled orders that the buyer still got: no fee for you
@@ -130,6 +132,7 @@ type Module struct {
 	config Config
 	shops  dbtable.Table[Shop]
 	money  dbtable.Table[Entry]
+	pays   dbtable.Table[Account]
 }
 
 // New [Public]: creates the module.
@@ -143,7 +146,7 @@ func New(config Config) *Module {
 	if config.Logger == nil {
 		config.Logger = slog.Default()
 	}
-	return &Module{config, dbtable.Table[Shop]{DB: config.DB, Dialect: config.Dialect, Name: config.TablePrefix + "shops"}, dbtable.Table[Entry]{DB: config.DB, Dialect: config.Dialect, Name: config.TablePrefix + "money"}}
+	return &Module{config, dbtable.Table[Shop]{DB: config.DB, Dialect: config.Dialect, Name: config.TablePrefix + "shops"}, dbtable.Table[Entry]{DB: config.DB, Dialect: config.Dialect, Name: config.TablePrefix + "money"}, dbtable.Table[Account]{DB: config.DB, Dialect: config.Dialect, Name: config.TablePrefix + "accounts"}}
 }
 
 // Init [Public]: creates the tables and mounts the routes.
@@ -160,7 +163,7 @@ func (m *Module) Init() error {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
-	if err := errors.Join(m.shops.Sync(ctx), m.money.Sync(ctx)); err != nil {
+	if err := errors.Join(m.shops.Sync(ctx), m.money.Sync(ctx), m.pays.Sync(ctx)); err != nil {
 		return fmt.Errorf("seller-api: %w", err)
 	}
 	if c.Router == nil {
@@ -178,7 +181,7 @@ func (m *Module) check(ctx context.Context, s *Shop) error {
 		text *string
 		most int
 		need bool
-	}{{"name", &s.Name, 100, true}, {"phone", &s.Phone, 30, true}, {"about", &s.About, 2000, false}, {"image", &s.Image, 1000, false}, {"cover", &s.Cover, 1000, false}, {"province", &s.Province, 100, true}, {"address", &s.Address, 300, false}, {"account", &s.Account, 600, false}, {"ABA account", &s.Payout, 30, false}, {"name of the account", &s.PayName, 25, s.Account != "" && !strings.HasPrefix(s.Account, "000201")}} {
+	}{{"name", &s.Name, 100, true}, {"phone", &s.Phone, 30, true}, {"about", &s.About, 2000, false}, {"image", &s.Image, 1000, false}, {"cover", &s.Cover, 1000, false}, {"province", &s.Province, 100, true}, {"address", &s.Address, 300, false}, {"Google Maps link", &s.MapLink, 500, false}, {"account", &s.Account, 600, false}, {"ABA account", &s.Payout, 30, false}, {"name of the account", &s.PayName, 25, s.Account != "" && !strings.HasPrefix(s.Account, "000201")}} {
 		*f.text = strings.TrimSpace(strings.ReplaceAll(strings.ToValidUTF8(*f.text, ""), "\x00", ""))
 		if f.need && *f.text == "" {
 			return Refuse(f.name + " is required")
@@ -191,6 +194,9 @@ func (m *Module) check(ctx context.Context, s *Shop) error {
 		if !isImage(image) {
 			return Refuse("an image must start with https:// or /")
 		}
+	}
+	if !isMap(s.MapLink) {
+		return Refuse("This is not a link of Google Maps.")
 	}
 	if strings.Trim(s.Payout, "0123456789") != "" {
 		return Refuse("ABA account: only digits")
@@ -220,8 +226,11 @@ func (m *Module) Save(ctx context.Context, in Shop) (Shop, error) {
 	if err := m.apply(ctx, in); err != nil {
 		return in, err
 	}
-	n, err := m.shops.Exec(ctx, "UPDATE {t} SET name = ?, about = ?, phone = ?, image = ?, cover = ?, province = ?, address = ?, account = ?, pay_name = ?, payout = ?, no_cash = ?, near_cents = ?, far_cents = ?, free_cents = ? WHERE id = ?",
-		in.Name, in.About, in.Phone, in.Image, in.Cover, in.Province, in.Address, in.Account, in.PayName, in.Payout, in.NoCash, in.NearCents, in.FarCents, in.FreeCents, in.ID)
+	if err := m.keep(ctx, in); err != nil {
+		return in, err
+	}
+	n, err := m.shops.Exec(ctx, "UPDATE {t} SET name = ?, about = ?, phone = ?, image = ?, cover = ?, province = ?, address = ?, map_link = ?, account = ?, pay_name = ?, payout = ?, no_cash = ?, near_cents = ?, far_cents = ?, free_cents = ? WHERE id = ?",
+		in.Name, in.About, in.Phone, in.Image, in.Cover, in.Province, in.Address, in.MapLink, in.Account, in.PayName, in.Payout, in.NoCash, in.NearCents, in.FarCents, in.FreeCents, in.ID)
 	if err != nil {
 		return in, err
 	}
@@ -404,9 +413,15 @@ func (m *Module) Set(ctx context.Context, id, status, reason string, fee int64) 
 	return m.Refresh(ctx, id)
 }
 
-// Delete [Public]: deletes the shop of a user, the lines of its money stay for your books.
+// Delete [Public]: deletes the shop of a user, with the last one the saved KHQR too; the lines of its money stay for your books.
 func (m *Module) Delete(ctx context.Context, id string) error {
-	_, err := m.shops.Exec(ctx, "DELETE FROM {t} WHERE id = ?", id)
+	if _, err := m.shops.Exec(ctx, "DELETE FROM {t} WHERE id = ?", id); err != nil {
+		return err
+	}
+	if left, err := m.Of(ctx, OwnerOf(id)); err != nil || len(left) > 0 {
+		return err
+	}
+	_, err := m.pays.Exec(ctx, "DELETE FROM {t} WHERE user_id = ?", OwnerOf(id))
 	return err
 }
 
@@ -430,7 +445,7 @@ func (m *Module) Shops(ctx context.Context, where string, args ...any) ([]Shop, 
 	}
 	place, ids := map[string]int{}, make([]any, len(found))
 	for i, s := range found {
-		place[s.ID], ids[i], found[i].User = i, s.ID, OwnerOf(s.ID)
+		place[s.ID], ids[i], found[i].User, found[i].MapURL = i, s.ID, OwnerOf(s.ID), mapURL(s)
 	}
 	args = append([]any{time.Now().UnixMilli()}, ids...)
 	rows, err := m.config.DB.QueryContext(ctx, m.sql("SELECT shop_id, SUM(cents), SUM(CASE WHEN hold > ? THEN 0 ELSE cents END) FROM {p}money WHERE shop_id IN (?"+strings.Repeat(", ?", len(ids)-1)+") GROUP BY shop_id"), args...)

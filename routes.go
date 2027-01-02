@@ -21,6 +21,9 @@ func (m *Module) mount() error {
 	me.GET("", m.handleMe)
 	me.PUT("", m.handleSave)
 	me.PUT("/pictures", m.handlePictures)
+	me.GET("/accounts", m.handleAccounts)
+	me.PUT("/account", m.handleUse)
+	me.DELETE("/accounts/:id", m.handleForget)
 	me.GET("/money", m.handleMoney)
 	if c.Drafts {
 		me.POST("/start", m.handleStart)
@@ -77,7 +80,7 @@ func (m *Module) handleShop(c *gin.Context) {
 	if err == nil && s.Status != Open {
 		err = ErrNotFound
 	}
-	m.answer(c, gin.H{"id": s.ID, "slug": s.Slug, "name": s.Name, "about": s.About, "phone": s.Phone, "image": s.Image, "cover": s.Cover, "province": s.Province, "cash": !s.NoCash, "online": m.Online(s),
+	m.answer(c, gin.H{"id": s.ID, "slug": s.Slug, "name": s.Name, "about": s.About, "phone": s.Phone, "image": s.Image, "cover": s.Cover, "province": s.Province, "address": s.Address, "map_url": s.MapURL, "cash": !s.NoCash, "online": m.Online(s),
 		"near_cents": s.NearCents, "far_cents": s.FarCents, "free_cents": s.FreeCents, "sells": s.Sells}, err)
 }
 
