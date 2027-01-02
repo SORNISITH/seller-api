@@ -35,6 +35,7 @@ shop, err := sellers.Refresh(ctx, order.SellerID)                            // 
 | `Payout` | `bool` | `false`; `true` = a shop can give an ABA account, and the bank splits each payment |
 | `Open` | `bool` | `false` = the `Admin` opens a new shop |
 | `Check` | `func(ctx, *Shop) error` | none; checks the bank account, an error of `Refuse` is shown |
+| `Drafts` | `bool` | `false`; `true` = a seller adds products first and applies later |
 | `OnOpen` | `func(ctx, Shop) error` | none; before the `Admin` opens a shop, an error of `Refuse` stops it |
 | `TopUp` | `func(ctx, Shop, cents int64) (url string, error)` | none = only the `Admin` adds money |
 | `OnChange` | `func(ctx, Shop) error` | none; shows or hides the products, see `shop.Sells` |
@@ -97,6 +98,7 @@ err = sellers.Add(ctx, nil, sellerapi.Entry{ID: "split:" + o.ID, ShopID: shop.ID
 | --- | --- | --- |
 | `GET` | `/api/sellers/shops/:id` | open shop by ID or slug: name, phone, payments, delivery prices |
 | `GET` `PUT` | `/api/sellers/me` | own shop; `404` without one |
+| `POST` | `/api/sellers/me/start` `{"name": "Ann"}` | with `Drafts`: a new shop with `"status": "draft"`; `PUT` with all details makes it `"waiting"` |
 | `GET` | `/api/sellers/me/money?page=1` | own money lines |
 | `POST` | `/api/sellers/me/topup` `{"cents": 1000}` | `{"url": "payment page"}` |
 
@@ -104,8 +106,8 @@ For the `Admin`:
 
 | Method | Path | Returns |
 | --- | --- | --- |
-| `GET` | `/api/sellers/admin?status=waiting&q=&page=1` | `{"shops": [], "income": 0}`, income of this month |
-| `PUT` | `/api/sellers/admin/:id` `{"status": "open", "reason": "", "fee": -1}` | shop |
+| `GET` | `/api/sellers/admin?status=waiting&q=&page=1` | `{"shops": [], "income": 0}`, income of this month; `q`: name, phone, bank account, address of the page or ID |
+| `PUT` | `/api/sellers/admin/:id` `{"status": "open", "reason": "", "fee": -1}` | shop; without `fee` it stays |
 | `GET` `POST` | `/api/sellers/admin/:id/money` `{"cents": 1000, "note": "cash"}` | money lines / shop |
 
 ## Limits

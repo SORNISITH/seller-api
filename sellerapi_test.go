@@ -82,6 +82,7 @@ func TestFee(t *testing.T) {
 				c.AbortWithStatus(http.StatusForbidden)
 			}
 		}
+		config.Drafts = true
 		config.OnChange = func(_ context.Context, s Shop) error { sells[s.ID] = s.Sells; return nil }
 		config.TopUp = func(_ context.Context, s Shop, cents int64) (string, error) {
 			return fmt.Sprint("/pay/", s.Slug, cents), nil
@@ -221,6 +222,35 @@ func TestFee(t *testing.T) {
 		}
 		if do("boss", "GET", "/admin?q=ANN&status=blocked", "", 200, &all); len(all.Shops) != 1 || all.Shops[0].Balance != 4862 || all.Income != 180_138 {
 			t.Error(all)
+		}
+		do("boss", "PUT", "/admin/ann", `{"status":"blocked"}`, 200, nil)
+		if s, err := m.Shop(ctx, "ann"); err != nil || s.Fee != 100 {
+			t.Error("the own fee is lost: ", s.Fee, err)
+		}
+
+		// Products first: a draft is not public, all details make it wait for the Admin.
+		var dan Shop
+		for range 2 {
+			if do("dan", "POST", "/me/start", `{"name":" Dan "}`, 200, &dan); dan.Status != Draft || dan.Name != "Dan" || dan.Sells {
+				t.Fatalf("%+v", dan)
+			}
+		}
+		if _, known := sells["dan"]; !known || sells["dan"] {
+			t.Error("the products of a draft are not hidden")
+		}
+		do("", "GET", "/shops/"+dan.Slug, "", 404, nil)
+		do("dan", "PUT", "/me", `{"name":"Dan"}`, 400, nil)
+		if do("dan", "GET", "/me", "", 200, &dan); dan.Status != Draft {
+			t.Error("a draft without details waits: ", dan.Status)
+		}
+		if do("dan", "PUT", "/me", strings.Replace(shop, "Ann & Co", "Dan Phones", 1), 200, &dan); dan.Status != Waiting || dan.Slug != "dan-phones" {
+			t.Errorf("%+v", dan)
+		}
+		if do("dan", "POST", "/me/start", `{}`, 200, &dan); dan.Status != Waiting {
+			t.Error("start changed a shop")
+		}
+		if do("boss", "GET", "/admin?q=dan-phones", "", 200, &all); len(all.Shops) != 1 || all.Shops[0].ID != "dan" {
+			t.Error("search by address: ", all.Shops)
 		}
 	})
 }

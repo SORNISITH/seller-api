@@ -21,6 +21,9 @@ func (m *Module) mount() error {
 	me.GET("", m.handleMe)
 	me.PUT("", m.handleSave)
 	me.GET("/money", m.handleMoney)
+	if c.Drafts {
+		me.POST("/start", m.handleStart)
+	}
 	me.POST("/topup", m.handleTopUp)
 	if c.Admin != nil {
 		admin := r.Group("/admin", c.Auth.RequireAuth(), c.Admin)
@@ -93,6 +96,16 @@ func (m *Module) handleSave(c *gin.Context) {
 	}
 }
 
+// handleStart [Route]: POST /api/sellers/me/start, a shop that buyers do not see yet
+func (m *Module) handleStart(c *gin.Context) {
+	var in struct{ Name string }
+	if user, _ := m.config.Auth.CurrentUser(c); read(c, &in) {
+		s, err := m.Start(c.Request.Context(), user.ID, in.Name)
+		s.Fee = m.fee(s)
+		m.answer(c, s, err)
+	}
+}
+
 // handleMoney [Route]: GET /api/sellers/me/money?page=1 /api/sellers/admin/:id/money
 func (m *Module) handleMoney(c *gin.Context) {
 	id, page := c.Param("id"), 0
@@ -130,8 +143,9 @@ func (m *Module) handleTopUp(c *gin.Context) {
 func (m *Module) handleAll(c *gin.Context) {
 	ctx, page := c.Request.Context(), 0
 	page, _ = strconv.Atoi(c.Query("page"))
-	like := "%" + strings.NewReplacer("!", "!!", "%", "!%", "_", "!_").Replace(strings.ToLower(c.Query("q"))) + "%"
-	shops, err := m.Shops(ctx, "WHERE (? = '' OR status = ?) AND (LOWER(name) LIKE ? ESCAPE '!' OR phone LIKE ? ESCAPE '!') ORDER BY created_at DESC, id LIMIT 50 OFFSET ?", c.Query("status"), c.Query("status"), like, like, (min(max(page, 1), 1_000_000)-1)*50)
+	q := strings.TrimSpace(c.Query("q"))
+	like := "%" + strings.NewReplacer("!", "!!", "%", "!%", "_", "!_").Replace(strings.ToLower(q)) + "%"
+	shops, err := m.Shops(ctx, "WHERE (? = '' OR status = ?) AND (LOWER(name) LIKE ? ESCAPE '!' OR phone LIKE ? ESCAPE '!' OR LOWER(account) LIKE ? ESCAPE '!' OR slug = ? OR id = ?) ORDER BY created_at DESC, id LIMIT 50 OFFSET ?", c.Query("status"), c.Query("status"), like, like, like, q, q, (min(max(page, 1), 1_000_000)-1)*50)
 	if err != nil {
 		m.answer(c, nil, err)
 		return
@@ -149,10 +163,10 @@ func (m *Module) handleAll(c *gin.Context) {
 
 // handleSet [Route]: PUT /api/sellers/admin/:id
 func (m *Module) handleSet(c *gin.Context) {
-	in := struct {
+	var in struct {
 		Status, Reason string
-		Fee            int64
-	}{Fee: -1}
+		Fee            *int64 // nil -> stays
+	}
 	if !read(c, &in) {
 		return
 	}
@@ -162,7 +176,11 @@ func (m *Module) handleSet(c *gin.Context) {
 		err = m.config.OnOpen(ctx, s)
 	}
 	if err == nil {
-		s, err = m.Set(ctx, s.ID, in.Status, strings.TrimSpace(in.Reason), in.Fee)
+		fee := s.Fee
+		if in.Fee != nil {
+			fee = *in.Fee
+		}
+		s, err = m.Set(ctx, s.ID, in.Status, strings.TrimSpace(in.Reason), fee)
 	}
 	m.answer(c, s, err)
 }

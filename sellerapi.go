@@ -11,6 +11,7 @@ package sellerapi
 
 import (
 	"context"
+	"crypto/rand"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -29,6 +30,7 @@ import (
 
 // Status of a shop.
 const (
+	Draft   = "draft"   // the seller adds products and has not applied yet, see Config.Drafts
 	Waiting = "waiting" // nobody has looked at it yet
 	Open    = "open"
 	Blocked = "blocked"
@@ -52,7 +54,7 @@ type Shop struct {
 	NearCents int64  `json:"near_cents" db:"near_cents"`       // delivery inside the province
 	FarCents  int64  `json:"far_cents" db:"far_cents"`         // delivery to other provinces
 	FreeCents int64  `json:"free_cents" db:"free_cents"`       // free delivery from this price, 0 = never
-	Status    string `json:"status" db:"status,size=10,index"` // Waiting, Open or Blocked
+	Status    string `json:"status" db:"status,size=10,index"` // Draft, Waiting, Open or Blocked
 	Fee       int64  `json:"fee" db:"fee"`                     // own fee of this shop, 250 = 2.5 %; -1 = Config.Fee
 	Reason    string `json:"reason" db:"reason,size=500"`      // why it is blocked, the seller reads it
 	CreatedAt int64  `json:"created_at" db:"created_at,index"` // milliseconds
@@ -90,6 +92,7 @@ type Config struct {
 	Currency    string                                                            // "USD" (default), in cents; "KHR" in riel
 	Payout      bool                                                              // true -> shops give an ABA account, a bank like PayWay splits each payment
 	Open        bool                                                              // true -> a new shop is open at once; false (default): the Admin opens it
+	Drafts      bool                                                              // true -> POST /me/start makes a Draft: products first, details later
 	Check       func(ctx context.Context, shop *Shop) error                       // checks Account; an Error is shown to the seller
 	OnOpen      func(ctx context.Context, shop Shop) error                        // before the Admin opens a shop: an Error stops it
 	TopUp       func(ctx context.Context, shop Shop, cents int64) (string, error) // returns the page where the seller pays you; nil -> only by the Admin
@@ -208,6 +211,9 @@ func (m *Module) Save(ctx context.Context, in Shop) (Shop, error) {
 	if err := m.check(ctx, &in); err != nil {
 		return in, err
 	}
+	if err := m.apply(ctx, in); err != nil {
+		return in, err
+	}
 	n, err := m.shops.Exec(ctx, "UPDATE {t} SET name = ?, about = ?, phone = ?, image = ?, cover = ?, province = ?, address = ?, account = ?, pay_name = ?, payout = ?, no_cash = ?, near_cents = ?, far_cents = ?, free_cents = ? WHERE id = ?",
 		in.Name, in.About, in.Phone, in.Image, in.Cover, in.Province, in.Address, in.Account, in.PayName, in.Payout, in.NoCash, in.NearCents, in.FarCents, in.FreeCents, in.ID)
 	if err != nil {
@@ -232,6 +238,47 @@ func (m *Module) Save(ctx context.Context, in Shop) (Shop, error) {
 		}
 	}
 	return m.Refresh(ctx, in.ID)
+}
+
+// Start [Public]: makes a Draft for a user who wants to add products first, or returns the shop that is there.
+func (m *Module) Start(ctx context.Context, userID, name string) (Shop, error) {
+	if userID == "" {
+		return Shop{}, errors.New("seller-api: the ID of the user is required")
+	}
+	if old, err := m.Shop(ctx, userID); !errors.Is(err, ErrNotFound) {
+		return old, err
+	}
+	letters := []rune(strings.TrimSpace(strings.ReplaceAll(strings.ToValidUTF8(name, ""), "\x00", "")))
+	if name = strings.TrimSpace(string(letters[:min(len(letters), 100)])); name == "" {
+		name = "My shop"
+	}
+	// The address is made from the real name later.
+	draft := Shop{ID: userID, Slug: "draft-" + strings.ToLower(rand.Text()), Name: name, Status: Draft, Fee: -1, CreatedAt: time.Now().UnixMilli()}
+	if err := m.shops.Insert(ctx, draft); err != nil {
+		if old, found := m.Shop(ctx, userID); found == nil { // two clicks at the same time
+			return old, nil
+		}
+		return draft, err
+	}
+	return m.Refresh(ctx, userID)
+}
+
+// apply [Private]: a Draft with all details waits for the Admin and gets its address.
+func (m *Module) apply(ctx context.Context, in Shop) error {
+	found, err := m.shops.Find(ctx, "WHERE id = ? AND status = ?", in.ID, Draft)
+	if err != nil || len(found) == 0 {
+		return err
+	}
+	slug, err := m.slug(ctx, in.Name)
+	if err != nil {
+		return err
+	}
+	status := Waiting
+	if m.config.Open {
+		status = Open
+	}
+	_, err = m.shops.Exec(ctx, "UPDATE {t} SET slug = ?, status = ?, created_at = ? WHERE id = ? AND status = ?", slug, status, time.Now().UnixMilli(), in.ID, Draft)
+	return err
 }
 
 // slug [Private]: makes a free address from the name, it stays after a new name.
