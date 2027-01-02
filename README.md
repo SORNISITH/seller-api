@@ -36,6 +36,7 @@ shop, err := sellers.Refresh(ctx, order.SellerID)                            // 
 | `Open` | `bool` | `false` = the `Admin` opens a new shop |
 | `Check` | `func(ctx, *Shop) error` | none; checks the bank account, an error of `Refuse` is shown |
 | `Drafts` | `bool` | `false`; `true` = a seller adds products first and applies later |
+| `Shops` | `int` | `1`; `5` = a person can have 5 shops, 50 at most, needs `Drafts` |
 | `OnOpen` | `func(ctx, Shop) error` | none; before the `Admin` opens a shop, an error of `Refuse` stops it |
 | `TopUp` | `func(ctx, Shop, cents int64) (url string, error)` | none = only the `Admin` adds money |
 | `OnChange` | `func(ctx, Shop) error` | none; shows or hides the products, see `shop.Sells` |
@@ -84,6 +85,8 @@ err = sellers.Add(ctx, nil, sellerapi.Entry{ID: "split:" + o.ID, ShopID: shop.ID
 
 - `sellerapi.New(config Config) *Module`, `(m *Module) Init() error`
 - `Save(ctx, Shop) (Shop, error)`, `Shop(ctx, idOrSlug) (Shop, error)`, `Shops(ctx, where, args...) ([]Shop, error)`, `Delete(ctx, id) error`
+- `Of(ctx, userID) ([]Shop, error)`: all shops of a person; `AddShop(ctx, userID, name) (Shop, error)`: one more, it starts with the KHQR of the first
+- `sellerapi.OwnerOf(shopID) string`: user ID of the seller; `Current(c) string`: the shop that the signed-in user works on
 - `Set(ctx, id, status, reason, fee) (Shop, error)`: `Waiting`, `Open`, `Blocked`; fee `-1` = the normal one
 - `Charge(ctx, tx, shopID, orderID, goodsCents) error`, `Back(ctx, tx, shopID, orderID) error`: once for each order
 - `ChargeLater(ctx, tx, shopID, orderID, goodsCents, after) error`: for an order that can be fake, products stay until `after` or `Charge`; `EndHolds(ctx) error` in a job every few minutes
@@ -99,9 +102,14 @@ err = sellers.Add(ctx, nil, sellerapi.Entry{ID: "split:" + o.ID, ShopID: shop.ID
 | `GET` | `/api/sellers/shops/:id` | open shop by ID or slug: name, phone, payments, delivery prices |
 | `GET` `PUT` | `/api/sellers/me` | own shop; `404` without one |
 | `POST` | `/api/sellers/me/start` `{"name": "Ann"}` | with `Drafts`: a new shop with `"status": "draft"`; `PUT` with all details makes it `"waiting"` |
+| `GET` | `/api/sellers/me/shops` | `{"shops": [], "now": "USER~2", "most": 5}` |
+| `POST` | `/api/sellers/me/shops` `{"name": "Ann Books"}` | with `Drafts`: one more shop |
+| `PUT` | `/api/sellers/me/shop` `{"id": "USER~2"}` | the shop for the next requests, in a cookie |
 | `PUT` | `/api/sellers/me/pictures` `{"image": "/a.png"}` or `{"cover": "/c.png"}` | own shop; changes only the picture |
 | `GET` | `/api/sellers/me/money?page=1` | own money lines |
 | `POST` | `/api/sellers/me/topup` `{"cents": 1000}` | `{"url": "payment page"}` |
+
+All `/me` routes take `?shop=USER~2`, else the shop of the cookie, else the first one.
 
 For the `Admin`:
 
@@ -116,4 +124,5 @@ For the `Admin`:
 - The module never touches the money of buyers.
 - `Back` does not take a `split` line back: the shop pays the whole price back to the buyer, so your part belongs to the shop.
 - A shop that hides an order from you pays no fee: ask the buyers and show it with `Count`.
+- The first shop has the ID of the user, the next ones `USER~2`, `USER~3`: use `OwnerOf` for messages and rights.
 - `Delete` keeps the money lines.

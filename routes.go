@@ -24,7 +24,10 @@ func (m *Module) mount() error {
 	me.GET("/money", m.handleMoney)
 	if c.Drafts {
 		me.POST("/start", m.handleStart)
+		me.POST("/shops", m.handleAddShop)
 	}
+	me.GET("/shops", m.handleShops)
+	me.PUT("/shop", m.handleChoose)
 	me.POST("/topup", m.handleTopUp)
 	if c.Admin != nil {
 		admin := r.Group("/admin", c.Auth.RequireAuth(), c.Admin)
@@ -78,10 +81,59 @@ func (m *Module) handleShop(c *gin.Context) {
 		"near_cents": s.NearCents, "far_cents": s.FarCents, "free_cents": s.FreeCents, "sells": s.Sells}, err)
 }
 
-// handleMe [Route]: GET /api/sellers/me, 404 without a shop
-func (m *Module) handleMe(c *gin.Context) {
+// shopCookie [Private]: keeps the shop that a seller with many shops works on.
+const shopCookie = "nz_shop"
+
+// choose [Private]: remembers the shop for the next pages.
+func choose(c *gin.Context, id string) {
+	c.SetSameSite(http.SameSiteLaxMode)
+	c.SetCookie(shopCookie, id, 365*24*3600, "/", "", false, true)
+}
+
+// handleShops [Route]: GET /api/sellers/me/shops, the own shops, the current one and how many are allowed
+func (m *Module) handleShops(c *gin.Context) {
 	user, _ := m.config.Auth.CurrentUser(c)
-	s, err := m.Shop(c.Request.Context(), user.ID)
+	shops, err := m.Of(c.Request.Context(), user.ID)
+	list := make([]gin.H, len(shops))
+	for i, s := range shops {
+		list[i] = gin.H{"id": s.ID, "slug": s.Slug, "name": s.Name, "image": s.Image, "status": s.Status}
+	}
+	m.answer(c, gin.H{"shops": list, "now": m.Current(c), "most": m.config.Shops}, err)
+}
+
+// handleAddShop [Route]: POST /api/sellers/me/shops {"name": "Ann Books"}, one more shop, it is the current one then
+func (m *Module) handleAddShop(c *gin.Context) {
+	var in struct{ Name string }
+	if user, _ := m.config.Auth.CurrentUser(c); read(c, &in) {
+		s, err := m.AddShop(c.Request.Context(), user.ID, in.Name)
+		if err == nil {
+			choose(c, s.ID)
+		}
+		s.Fee = m.fee(s)
+		m.answer(c, s, err)
+	}
+}
+
+// handleChoose [Route]: PUT /api/sellers/me/shop {"id": "USER~2"}, the shop for the next pages
+func (m *Module) handleChoose(c *gin.Context) {
+	var in struct{ ID string }
+	if !read(c, &in) {
+		return
+	}
+	user, _ := m.config.Auth.CurrentUser(c)
+	s, err := m.Shop(c.Request.Context(), in.ID)
+	if err == nil && s.User != user.ID {
+		err = ErrNotFound
+	}
+	if err == nil {
+		choose(c, s.ID)
+	}
+	m.answer(c, gin.H{"id": s.ID}, err)
+}
+
+// handleMe [Route]: GET /api/sellers/me?shop=USER~2, 404 without a shop
+func (m *Module) handleMe(c *gin.Context) {
+	s, err := m.Shop(c.Request.Context(), m.Current(c))
 	s.Fee = m.fee(s)
 	m.answer(c, s, err)
 }
@@ -89,8 +141,8 @@ func (m *Module) handleMe(c *gin.Context) {
 // handleSave [Route]: PUT /api/sellers/me
 func (m *Module) handleSave(c *gin.Context) {
 	var in Shop
-	if user, _ := m.config.Auth.CurrentUser(c); read(c, &in) {
-		in.ID = user.ID
+	if read(c, &in) {
+		in.ID = m.Current(c)
 		s, err := m.Save(c.Request.Context(), in)
 		s.Fee = m.fee(s)
 		m.answer(c, s, err)
@@ -100,8 +152,8 @@ func (m *Module) handleSave(c *gin.Context) {
 // handlePictures [Route]: PUT /api/sellers/me/pictures {"image": "/api/files/1"} or {"cover": "/api/files/2"}, the rest stays
 func (m *Module) handlePictures(c *gin.Context) {
 	var in struct{ Image, Cover *string }
-	if user, _ := m.config.Auth.CurrentUser(c); read(c, &in) {
-		s, err := m.Pictures(c.Request.Context(), user.ID, in.Image, in.Cover)
+	if read(c, &in) {
+		s, err := m.Pictures(c.Request.Context(), m.Current(c), in.Image, in.Cover)
 		s.Fee = m.fee(s)
 		m.answer(c, s, err)
 	}
@@ -110,8 +162,8 @@ func (m *Module) handlePictures(c *gin.Context) {
 // handleStart [Route]: POST /api/sellers/me/start, a shop that buyers do not see yet
 func (m *Module) handleStart(c *gin.Context) {
 	var in struct{ Name string }
-	if user, _ := m.config.Auth.CurrentUser(c); read(c, &in) {
-		s, err := m.Start(c.Request.Context(), user.ID, in.Name)
+	if read(c, &in) {
+		s, err := m.Start(c.Request.Context(), m.Current(c), in.Name)
 		s.Fee = m.fee(s)
 		m.answer(c, s, err)
 	}
@@ -121,8 +173,7 @@ func (m *Module) handleStart(c *gin.Context) {
 func (m *Module) handleMoney(c *gin.Context) {
 	id, page := c.Param("id"), 0
 	if id == "" {
-		user, _ := m.config.Auth.CurrentUser(c)
-		id = user.ID
+		id = m.Current(c)
 	}
 	page, _ = strconv.Atoi(c.Query("page"))
 	list, err := m.Money(c.Request.Context(), id, page)
@@ -135,8 +186,7 @@ func (m *Module) handleTopUp(c *gin.Context) {
 	if !read(c, &in) {
 		return
 	}
-	user, _ := m.config.Auth.CurrentUser(c)
-	s, err := m.Shop(c.Request.Context(), user.ID)
+	s, err := m.Shop(c.Request.Context(), m.Current(c))
 	page := ""
 	switch {
 	case err != nil:
@@ -155,8 +205,9 @@ func (m *Module) handleAll(c *gin.Context) {
 	ctx, page := c.Request.Context(), 0
 	page, _ = strconv.Atoi(c.Query("page"))
 	q := strings.TrimSpace(c.Query("q"))
-	like := "%" + strings.NewReplacer("!", "!!", "%", "!%", "_", "!_").Replace(strings.ToLower(q)) + "%"
-	shops, err := m.Shops(ctx, "WHERE (? = '' OR status = ?) AND (LOWER(name) LIKE ? ESCAPE '!' OR phone LIKE ? ESCAPE '!' OR LOWER(account) LIKE ? ESCAPE '!' OR slug = ? OR id = ?) ORDER BY created_at DESC, id LIMIT 50 OFFSET ?", c.Query("status"), c.Query("status"), like, like, like, q, q, (min(max(page, 1), 1_000_000)-1)*50)
+	escape := strings.NewReplacer("!", "!!", "%", "!%", "_", "!_")
+	like := "%" + escape.Replace(strings.ToLower(q)) + "%"
+	shops, err := m.Shops(ctx, "WHERE (? = '' OR status = ?) AND (LOWER(name) LIKE ? ESCAPE '!' OR phone LIKE ? ESCAPE '!' OR LOWER(account) LIKE ? ESCAPE '!' OR slug = ? OR id = ? OR id LIKE ? ESCAPE '!') ORDER BY created_at DESC, id LIMIT 50 OFFSET ?", c.Query("status"), c.Query("status"), like, like, like, q, q, escape.Replace(q)+"~%", (min(max(page, 1), 1_000_000)-1)*50)
 	if err != nil {
 		m.answer(c, nil, err)
 		return

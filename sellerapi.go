@@ -5,7 +5,7 @@
 //	err = sellers.Charge(ctx, tx, order.SellerID, order.ID, order.SubtotalCents) // the fee, in the transaction of the order
 //	err = sellers.Back(ctx, tx, order.SellerID, order.ID)                        // the order is cancelled
 //
-// Routes: GET PUT /api/sellers/me  GET /api/sellers/me/money  POST /api/sellers/me/topup  GET /api/sellers/shops/:id  /api/sellers/admin
+// Routes: GET PUT /api/sellers/me  GET POST /api/sellers/me/shops  PUT /api/sellers/me/shop  GET /api/sellers/me/money  POST /api/sellers/me/topup  GET /api/sellers/shops/:id  /api/sellers/admin
 // Custom: Config{Open: true, Check: checkAccount, TopUp: khqrPage, OnChange: showProducts, UI: sellerui.New(sellerui.Config{})}
 package sellerapi
 
@@ -38,7 +38,8 @@ const (
 
 // Shop [Public]: one seller; buyers pay to Account, not to you.
 type Shop struct {
-	ID        string `json:"id" db:"id,key,size=191"` // user ID of the seller
+	ID        string `json:"id" db:"id,key,size=191"` // user ID of the seller; "USER~2" for the second shop, see OwnerOf
+	User      string `json:"user" db:"-"`             // user ID of the seller, the same for all shops of a person
 	Slug      string `json:"slug" db:"slug,size=191,unique"`
 	Name      string `json:"name" db:"name,size=100"`
 	About     string `json:"about" db:"about,size=2000"`
@@ -93,6 +94,7 @@ type Config struct {
 	Payout      bool                                                              // true -> shops give an ABA account, a bank like PayWay splits each payment
 	Open        bool                                                              // true -> a new shop is open at once; false (default): the Admin opens it
 	Drafts      bool                                                              // true -> POST /me/start makes a Draft: products first, details later
+	Shops       int                                                               // 5: shops of one person, 1 (default), 50 at most; more than 1 needs Drafts
 	Check       func(ctx context.Context, shop *Shop) error                       // checks Account; an Error is shown to the seller
 	OnOpen      func(ctx context.Context, shop Shop) error                        // before the Admin opens a shop: an Error stops it
 	TopUp       func(ctx context.Context, shop Shop, cents int64) (string, error) // returns the page where the seller pays you; nil -> only by the Admin
@@ -137,6 +139,7 @@ func New(config Config) *Module {
 			*value = fallback
 		}
 	}
+	config.Shops = max(config.Shops, 1)
 	if config.Logger == nil {
 		config.Logger = slog.Default()
 	}
@@ -151,6 +154,9 @@ func (m *Module) Init() error {
 	}
 	if c.Fee < 0 || c.Fee > 10_000 || c.Credit < 0 {
 		return errors.New("seller-api: Fee must be 0 to 10000 (100 %), Credit 0 or more")
+	}
+	if c.Shops > maxShops || c.Shops > 1 && !c.Drafts {
+		return fmt.Errorf("seller-api: Shops must be 1 to %d, more than 1 needs Drafts", maxShops)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
@@ -272,19 +278,84 @@ func (m *Module) Start(ctx context.Context, userID, name string) (Shop, error) {
 	if old, err := m.Shop(ctx, userID); !errors.Is(err, ErrNotFound) {
 		return old, err
 	}
-	letters := []rune(strings.TrimSpace(strings.ReplaceAll(strings.ToValidUTF8(name, ""), "\x00", "")))
-	if name = strings.TrimSpace(string(letters[:min(len(letters), 100)])); name == "" {
-		name = "My shop"
+	return m.start(ctx, Shop{ID: userID, Name: name})
+}
+
+// start [Private]: saves a new Draft.
+func (m *Module) start(ctx context.Context, draft Shop) (Shop, error) {
+	letters := []rune(strings.TrimSpace(strings.ReplaceAll(strings.ToValidUTF8(draft.Name, ""), "\x00", "")))
+	if draft.Name = strings.TrimSpace(string(letters[:min(len(letters), 100)])); draft.Name == "" {
+		draft.Name = "My shop"
 	}
 	// The address is made from the real name later.
-	draft := Shop{ID: userID, Slug: "draft-" + strings.ToLower(rand.Text()), Name: name, Status: Draft, Fee: -1, CreatedAt: time.Now().UnixMilli()}
+	draft.Slug, draft.Status, draft.Fee, draft.CreatedAt = "draft-"+strings.ToLower(rand.Text()), Draft, -1, time.Now().UnixMilli()
 	if err := m.shops.Insert(ctx, draft); err != nil {
-		if old, found := m.Shop(ctx, userID); found == nil { // two clicks at the same time
+		if old, found := m.Shop(ctx, draft.ID); found == nil { // two clicks at the same time
 			return old, nil
 		}
 		return draft, err
 	}
-	return m.Refresh(ctx, userID)
+	return m.Refresh(ctx, draft.ID)
+}
+
+// maxShops [Private]: the biggest Config.Shops.
+const maxShops = 50
+
+// OwnerOf [Public]: the user ID of the seller of a shop; "ann" for "ann" and "ann~2".
+func OwnerOf(shopID string) string {
+	user, _, _ := strings.Cut(shopID, "~")
+	return user
+}
+
+// Of [Public]: the shops of a user, the oldest first.
+func (m *Module) Of(ctx context.Context, userID string) ([]Shop, error) {
+	ids := []any{userID}
+	for n := 2; n <= maxShops; n++ {
+		ids = append(ids, fmt.Sprintf("%s~%d", userID, n))
+	}
+	found, err := m.Shops(ctx, "WHERE id IN (?"+strings.Repeat(", ?", len(ids)-1)+")", ids...)
+	slices.SortFunc(found, func(a, b Shop) int { return slices.Index(ids, any(a.ID)) - slices.Index(ids, any(b.ID)) })
+	return found, err
+}
+
+// AddShop [Public]: makes one more Draft for a user; it starts with the KHQR of the first shop.
+func (m *Module) AddShop(ctx context.Context, userID, name string) (Shop, error) {
+	old, err := m.Of(ctx, userID)
+	if err != nil {
+		return Shop{}, err
+	}
+	if len(old) == 0 {
+		return m.start(ctx, Shop{ID: userID, Name: name})
+	}
+	if slices.ContainsFunc(old, func(s Shop) bool { return s.Status == Blocked }) {
+		return Shop{}, Refuse("one of your shops is blocked, ask us first")
+	}
+	if len(old) >= m.config.Shops {
+		return Shop{}, Refuse(fmt.Sprintf("you can have %d shops at most", m.config.Shops))
+	}
+	n := 2
+	for slices.ContainsFunc(old, func(s Shop) bool { return s.ID == fmt.Sprintf("%s~%d", userID, n) }) {
+		n++
+	}
+	return m.start(ctx, Shop{ID: fmt.Sprintf("%s~%d", userID, n), Name: name, Account: old[0].Account, PayName: old[0].PayName, Payout: old[0].Payout})
+}
+
+// Current [Public]: the ID of the shop that the signed-in user works on: ?shop=, then the cookie, then the first shop; never the shop of somebody else.
+func (m *Module) Current(c *gin.Context) string {
+	user, _ := m.config.Auth.CurrentUser(c)
+	cookie, _ := c.Cookie(shopCookie)
+	for _, id := range []string{c.Query("shop"), cookie} {
+		if user.ID == "" || id == "" || OwnerOf(id) != user.ID {
+			continue
+		}
+		if id == user.ID {
+			return id
+		}
+		if found, err := m.shops.Find(c.Request.Context(), "WHERE id = ?", id); err != nil || len(found) > 0 {
+			return id
+		}
+	}
+	return user.ID
 }
 
 // apply [Private]: a Draft with all details waits for the Admin and gets its address.
@@ -359,7 +430,7 @@ func (m *Module) Shops(ctx context.Context, where string, args ...any) ([]Shop, 
 	}
 	place, ids := map[string]int{}, make([]any, len(found))
 	for i, s := range found {
-		place[s.ID], ids[i] = i, s.ID
+		place[s.ID], ids[i], found[i].User = i, s.ID, OwnerOf(s.ID)
 	}
 	args = append([]any{time.Now().UnixMilli()}, ids...)
 	rows, err := m.config.DB.QueryContext(ctx, m.sql("SELECT shop_id, SUM(cents), SUM(CASE WHEN hold > ? THEN 0 ELSE cents END) FROM {p}money WHERE shop_id IN (?"+strings.Repeat(", ?", len(ids)-1)+") GROUP BY shop_id"), args...)

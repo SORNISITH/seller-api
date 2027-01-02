@@ -260,3 +260,63 @@ func TestFee(t *testing.T) {
 		}
 	})
 }
+
+func TestManyShops(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	eachDatabase(t, func(t *testing.T, config Config) {
+		r, ctx := gin.New(), t.Context()
+		config.Router, config.Auth, config.Drafts, config.Shops = r, headerAuth{}, true, 3
+		m := New(config)
+		if err := m.Init(); err != nil {
+			t.Fatal(err)
+		}
+		do := func(user, method, path, cookie, body string, status int) (Shop, string) {
+			t.Helper()
+			q := httptest.NewRequest(method, "/api/sellers/me"+path, strings.NewReader(body))
+			q.Header.Set("X-User", user)
+			q.AddCookie(&http.Cookie{Name: shopCookie, Value: cookie})
+			w := httptest.NewRecorder()
+			if r.ServeHTTP(w, q); w.Code != status {
+				t.Fatalf("%s %s %s: %d %s", user, method, path, w.Code, w.Body)
+			}
+			var s Shop
+			_ = json.Unmarshal(w.Body.Bytes(), &s)
+			return s, w.Body.String()
+		}
+		const first = `{"name":"Ann","phone":"012","province":"Kampot","account":"ann@aclb","pay_name":"ANN"}`
+		do("ann", "PUT", "", "", first, 200)
+		two, _ := do("ann", "POST", "/shops", "", `{"name":"Ann Books"}`, 200)
+		if two.ID != "ann~2" || two.User != "ann" || two.Status != Draft || two.Account != "ann@aclb" || two.PayName != "ANN" {
+			t.Fatalf("second shop: %+v", two)
+		}
+		// Every shop has its own details; the cookie or ?shop= chooses it.
+		do("ann", "PUT", "", two.ID, `{"name":"Ann Books","phone":"013","province":"Kep","account":"books@aclb","pay_name":"ANN"}`, 200)
+		if s, _ := do("ann", "GET", "", two.ID, "", 200); s.Account != "books@aclb" {
+			t.Errorf("second: %+v", s)
+		}
+		if s, _ := do("ann", "GET", "?shop=ann", two.ID, "", 200); s.Account != "ann@aclb" {
+			t.Errorf("first: %+v", s)
+		}
+		// Nobody works on the shop of somebody else, or on one that is not there.
+		do("bob", "GET", "", two.ID, "", 404)
+		do("bob", "GET", "?shop="+two.ID, "", "", 404)
+		do("bob", "PUT", "/shop", "", `{"id":"ann~2"}`, 404)
+		do("ann", "PUT", "/shop", "", `{"id":"ann~2"}`, 200)
+		if s, _ := do("ann", "GET", "", "ann~9", "", 200); s.ID != "ann" {
+			t.Errorf("unknown shop: %+v", s)
+		}
+		do("ann", "POST", "/shops", "", `{"name":"3"}`, 200)
+		do("ann", "POST", "/shops", "", `{"name":"4"}`, 400)
+		if _, text := do("ann", "GET", "/shops", two.ID, "", 200); !strings.Contains(text, `"now":"ann~2"`) || strings.Count(text, `"slug"`) != 3 {
+			t.Error(text)
+		}
+		// A blocked seller does not start again with a new shop.
+		if err := m.Delete(ctx, "ann~3"); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := m.Set(ctx, two.ID, Blocked, "fake", -1); err != nil {
+			t.Fatal(err)
+		}
+		do("ann", "POST", "/shops", "", `{"name":"3"}`, 400)
+	})
+}
